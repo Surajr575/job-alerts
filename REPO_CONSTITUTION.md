@@ -17,6 +17,7 @@ The repo is not an application platform and should remain lightweight: one Pytho
 - Visibility: private
 - Branch: `main`
 - Initial committed state: `babaa1b Add daily job alert automation`
+- Current committed state: `917d762 Add applied job tracking`
 - GitHub Actions schedule: `30 3 * * *` UTC = 9:00 AM IST
 - Manual trigger: enabled via `workflow_dispatch`
 - Runtime: `ubuntu-latest`
