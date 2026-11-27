@@ -25,6 +25,7 @@ if hasattr(sys.stderr, "reconfigure"):
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 STATE_PATH = BASE_DIR / "job_alert_state.json"
+APPLIED_PATH = BASE_DIR / "applied_jobs.json"
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36"
 TITLE_INCLUDE = re.compile(r"(software\s*engineer|backend|back\s*end|full\s*stack|python|data\s*developer|ai/ml|machine\s*learning|generative\s*ai|llm|agentic|applied\s*ai)", re.I)
@@ -100,6 +101,11 @@ def canonical_url(url: str) -> str:
     if "jobs.ashbyhq.com" in url:
         url = re.sub(r"/application/?$", "", url)
     return url.rstrip("/")
+
+
+def job_fingerprint(company: str, title: str) -> str:
+    text = re.sub(r"[^a-z0-9]+", " ", f"{company} {title}".lower()).strip()
+    return re.sub(r"\s+", "-", text)
 
 
 def plain_text(html: str) -> str:
@@ -356,6 +362,38 @@ def save_state(path: Path, state: dict[str, dict]) -> None:
     temp.replace(path)
 
 
+def load_applied(path: Path) -> dict[str, dict]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_applied(path: Path, applied: dict[str, dict]) -> None:
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text(json.dumps(applied, indent=2, sort_keys=True), encoding="utf-8")
+    temp.replace(path)
+
+
+def applied_indexes(applied: dict[str, dict]) -> tuple[set[str], set[str]]:
+    urls = {canonical_url(str(record.get("url", ""))) for record in applied.values() if record.get("url")}
+    fingerprints = {
+        str(record.get("fingerprint"))
+        for record in applied.values()
+        if record.get("fingerprint")
+    }
+    return urls, fingerprints
+
+
+def is_applied(job: Job, applied_urls: set[str], applied_fingerprints: set[str]) -> bool:
+    key = canonical_url(job.url)
+    fingerprint = job_fingerprint(job.company, job.title)
+    return bool(key in applied_urls or fingerprint in applied_fingerprints)
+
+
 def job_record(job: Job, now: str, first_seen: str) -> dict:
     record = asdict(job)
     record["key"] = canonical_url(job.url)
@@ -457,7 +495,7 @@ def section_html(title: str, items_html: str, count: int) -> str:
     </div>"""
 
 
-def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], removed_jobs: list[dict], checked_count: int, active_count: int) -> tuple[str, str, str]:
+def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], removed_jobs: list[dict], checked_count: int, active_count: int, applied_suppressed: int) -> tuple[str, str, str]:
     now_dt = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     now = now_dt.strftime("%d %b %Y, %I:%M %p IST")
     short_date = now_dt.strftime("%d %b %Y")
@@ -465,7 +503,7 @@ def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], remov
 
     plain_lines = [
         f"Daily Job Alert — {now}",
-        f"Checked {checked_count} listings; {active_count} currently active.",
+        f"Checked {checked_count} listings; {active_count} currently active; {applied_suppressed} already applied and skipped.",
         "",
         f"NEW ({len(new_jobs)})",
     ]
@@ -498,12 +536,13 @@ def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], remov
       <tr><td style='padding:18px 24px 6px 24px;'>
         <table role='presentation' width='100%' cellpadding='0' cellspacing='0'>
           <tr>
-            <td width='33%' style='padding:0 6px 0 0;'><div style='padding:12px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;text-align:center;'><div style='font-size:22px;font-weight:700;color:#0f766e;'>{len(new_jobs)}</div><div style='margin-top:2px;font-size:12px;color:#047857;font-weight:700;'>NEW</div></div></td>
-            <td width='33%' style='padding:0 6px;'><div style='padding:12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;text-align:center;'><div style='font-size:22px;font-weight:700;color:#b45309;'>{len(changed_jobs)}</div><div style='margin-top:2px;font-size:12px;color:#92400e;font-weight:700;'>CHANGED</div></div></td>
-            <td width='33%' style='padding:0 0 0 6px;'><div style='padding:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;text-align:center;'><div style='font-size:22px;font-weight:700;color:#b91c1c;'>{len(removed_jobs)}</div><div style='margin-top:2px;font-size:12px;color:#991b1b;font-weight:700;'>REMOVED</div></div></td>
+            <td width='25%' style='padding:0 5px 0 0;'><div style='padding:12px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;text-align:center;'><div style='font-size:22px;font-weight:700;color:#0f766e;'>{len(new_jobs)}</div><div style='margin-top:2px;font-size:12px;color:#047857;font-weight:700;'>NEW</div></div></td>
+            <td width='25%' style='padding:0 5px;'><div style='padding:12px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;text-align:center;'><div style='font-size:22px;font-weight:700;color:#b45309;'>{len(changed_jobs)}</div><div style='margin-top:2px;font-size:12px;color:#92400e;font-weight:700;'>CHANGED</div></div></td>
+            <td width='25%' style='padding:0 5px;'><div style='padding:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;text-align:center;'><div style='font-size:22px;font-weight:700;color:#b91c1c;'>{len(removed_jobs)}</div><div style='margin-top:2px;font-size:12px;color:#991b1b;font-weight:700;'>REMOVED</div></div></td>
+            <td width='25%' style='padding:0 0 0 5px;'><div style='padding:12px;background:#f3f4f6;border:1px solid #d1d5db;border-radius:8px;text-align:center;'><div style='font-size:22px;font-weight:700;color:#4b5563;'>{applied_suppressed}</div><div style='margin-top:2px;font-size:11px;color:#374151;font-weight:700;'>APPLIED / SKIPPED</div></div></td>
           </tr>
         </table>
-        <div style='margin-top:12px;padding:10px 12px;background:#f8fafc;border-radius:8px;color:#475569;font-size:13px;line-height:1.5;'>Checked {checked_count} listings; <strong>{active_count}</strong> currently active.</div>
+        <div style='margin-top:12px;padding:10px 12px;background:#f8fafc;border-radius:8px;color:#475569;font-size:13px;line-height:1.5;'>Checked {checked_count} listings; <strong>{active_count}</strong> currently active; <strong>{applied_suppressed}</strong> already applied and skipped.</div>
       </td></tr>
       <tr><td style='padding:0 24px 18px 24px;'>
         {section_html('New openings', new_html, len(new_jobs))}
@@ -555,6 +594,62 @@ def update_state(path: Path, state: dict[str, dict], jobs: Iterable[Job]) -> Non
     save_state(path, state)
 
 
+def find_job_metadata(url: str, report: Path, state: dict[str, dict]) -> dict[str, str]:
+    key = canonical_url(url)
+    record = state.get(key)
+    if record:
+        return {
+            "url": str(record.get("url") or url),
+            "company": str(record.get("company") or ""),
+            "title": str(record.get("title") or ""),
+        }
+    for job in parse_saved_report(report):
+        if canonical_url(job.url) == key:
+            return {"url": job.url, "company": job.company, "title": job.title}
+    return {"url": url, "company": "", "title": ""}
+
+
+def mark_applied(url: str, report: Path) -> None:
+    key = canonical_url(url)
+    if not key:
+        raise SystemExit("Provide a valid job URL to mark as applied.")
+    applied = load_applied(APPLIED_PATH)
+    metadata = find_job_metadata(url, report, load_state(STATE_PATH))
+    fingerprint = job_fingerprint(metadata["company"], metadata["title"]) if metadata["company"] and metadata["title"] else ""
+    applied[key] = {
+        "url": metadata["url"],
+        "company": metadata["company"],
+        "title": metadata["title"],
+        "fingerprint": fingerprint,
+        "marked_at": datetime.now(timezone.utc).isoformat(),
+    }
+    save_applied(APPLIED_PATH, applied)
+    label = f"{metadata['company']} — {metadata['title']}" if metadata["company"] and metadata["title"] else key
+    print(f"Marked applied: {label}")
+
+
+def unmark_applied(url: str) -> None:
+    key = canonical_url(url)
+    applied = load_applied(APPLIED_PATH)
+    if key not in applied:
+        print("No applied record found for that URL.")
+        return
+    record = applied.pop(key)
+    save_applied(APPLIED_PATH, applied)
+    label = f"{record.get('company', '')} — {record.get('title', '')}".strip(" —")
+    print(f"Removed applied record: {label or key}")
+
+
+def list_applied() -> None:
+    applied = load_applied(APPLIED_PATH)
+    if not applied:
+        print("No applied jobs recorded.")
+        return
+    for record in sorted(applied.values(), key=lambda item: str(item.get("marked_at", ""))):
+        label = f"{record.get('company', '')} — {record.get('title', '')}".strip(" —") or "Unknown role"
+        print(f"{label} | {record.get('url', '')} | {record.get('marked_at', '')}")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="On-demand job alert digest using saved results and public ATS APIs.")
     parser.add_argument("--report", default=str(BASE_DIR / "Job_Search_Results_2026-11-27.md"))
@@ -564,6 +659,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--send-empty", action="store_true", help="Send an email even when there are no changes.")
     parser.add_argument("--saved-only", action="store_true", help="Only recheck URLs from the saved report.")
     parser.add_argument("--fresh-only", action="store_true", help="Only check public ATS APIs for fresh listings.")
+    parser.add_argument("--mark-applied", metavar="URL", help="Mark a job URL as applied and exit.")
+    parser.add_argument("--unmark-applied", metavar="URL", help="Remove a job URL from the applied tracker and exit.")
+    parser.add_argument("--list-applied", action="store_true", help="List jobs marked as applied and exit.")
     return parser.parse_args()
 
 
@@ -575,6 +673,15 @@ def main() -> int:
         raise SystemExit(f"Report not found: {report}")
     if args.saved_only and args.fresh_only:
         raise SystemExit("Use only one of --saved-only or --fresh-only.")
+    if args.list_applied:
+        list_applied()
+        return 0
+    if args.mark_applied:
+        mark_applied(args.mark_applied, report)
+        return 0
+    if args.unmark_applied:
+        unmark_applied(args.unmark_applied)
+        return 0
 
     jobs: list[Job] = []
     if not args.fresh_only:
@@ -588,6 +695,8 @@ def main() -> int:
     jobs = dedupe_jobs(jobs)
     by_key = {canonical_url(job.url): job for job in jobs if job.url}
     state = load_state(STATE_PATH)
+    applied = load_applied(APPLIED_PATH)
+    applied_urls, applied_fingerprints = applied_indexes(applied)
     now = datetime.now(timezone.utc).isoformat()
 
     if args.baseline:
@@ -600,6 +709,8 @@ def main() -> int:
     changed_jobs: list[tuple[Job, str]] = []
     for job in jobs:
         if job.status != "active":
+            continue
+        if is_applied(job, applied_urls, applied_fingerprints):
             continue
         key = canonical_url(job.url)
         record = state.get(key)
@@ -623,9 +734,14 @@ def main() -> int:
         if current is None:
             continue
         if current.status != "active":
+            record_fingerprint = job_fingerprint(str(record.get("company", "")), str(record.get("title", "")))
+            if key in applied_urls or record_fingerprint in applied_fingerprints:
+                continue
             removed_jobs.append(record)
 
-    digest_text, digest_html, subject = build_digest(new_jobs, changed_jobs, removed_jobs, len(jobs), sum(1 for job in jobs if job.status == "active"))
+    active_jobs = [job for job in jobs if job.status == "active"]
+    applied_suppressed = sum(1 for job in active_jobs if is_applied(job, applied_urls, applied_fingerprints))
+    digest_text, digest_html, subject = build_digest(new_jobs, changed_jobs, removed_jobs, len(jobs), len(active_jobs), applied_suppressed)
 
     if args.dry_run:
         print(digest_text)
