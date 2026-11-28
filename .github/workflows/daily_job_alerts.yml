@@ -2,7 +2,7 @@ name: Daily Job Alerts
 
 on:
   schedule:
-    - cron: "30 3 * * *"
+    - cron: "0 5 * * *"
   workflow_dispatch:
 
 permissions:
