@@ -488,6 +488,19 @@ def format_removed_html(record: dict) -> str:
     </table>"""
 
 
+def format_active_html(job: Job) -> str:
+    apply_html = (
+        f"<a href='{html.escape(job.url, quote=True)}' style='display:inline-block;margin-top:8px;color:#2563eb;font-size:12px;font-weight:700;text-decoration:none;'>Apply now</a>"
+        if job.url
+        else "<div style='margin-top:8px;color:#6b7280;font-size:12px;'>Official link unavailable.</div>"
+    )
+    return f"""<div style='margin-top:10px;padding:12px 14px;border:1px solid #e5e7eb;border-radius:8px;background:#ffffff;'>
+      <div style='font-size:14px;font-weight:700;line-height:1.4;color:#111827;'>{esc(job.company)} — {esc(job.title)}</div>
+      <div style='margin-top:5px;font-size:12px;color:#6b7280;line-height:1.5;'>{esc(job.location)} | {esc(job.experience)} | {esc(job.salary)} | Match: {esc(job.match)} | Source: {esc(job.source)}</div>
+      {apply_html}
+    </div>"""
+
+
 def section_html(title: str, items_html: str, count: int) -> str:
     return f"""<div style='margin-top:20px;'>
       <div style='font-size:15px;font-weight:700;color:#111827;margin-bottom:8px;'>{esc(title)} <span style='display:inline-block;margin-left:6px;padding:2px 8px;background:#e5e7eb;color:#374151;border-radius:999px;font-size:11px;'>{count}</span></div>
@@ -495,7 +508,7 @@ def section_html(title: str, items_html: str, count: int) -> str:
     </div>"""
 
 
-def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], removed_jobs: list[dict], checked_count: int, active_count: int, applied_suppressed: int) -> tuple[str, str, str]:
+def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], removed_jobs: list[dict], checked_count: int, active_count: int, applied_suppressed: int, active_jobs: list[Job]) -> tuple[str, str, str]:
     now_dt = datetime.now(timezone(timedelta(hours=5, minutes=30)))
     now = now_dt.strftime("%d %b %Y, %I:%M %p IST")
     short_date = now_dt.strftime("%d %b %Y")
@@ -505,8 +518,14 @@ def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], remov
         f"Daily Job Alert — {now}",
         f"Checked {checked_count} listings; {active_count} currently active; {applied_suppressed} already applied and skipped.",
         "",
-        f"NEW ({len(new_jobs)})",
+        f"ACTIVE OPENINGS ({len(active_jobs)})",
     ]
+    if active_jobs:
+        for job in active_jobs:
+            plain_lines.append(f"- {clean_display(job.company)} — {clean_display(job.title)} | {clean_display(job.location)} | {clean_display(job.experience)} | {clean_display(job.salary)} | Match: {clean_display(job.match)} | {clean_display(job.url)}")
+    else:
+        plain_lines.append("None.")
+    plain_lines.extend(["", f"NEW ({len(new_jobs)})"])
     plain_lines.extend(format_job(job) for job in new_jobs) if new_jobs else plain_lines.append("None.")
     plain_lines.extend(["", f"CHANGED ({len(changed_jobs)})"])
     plain_lines.extend(format_job(job, reason) for job, reason in changed_jobs) if changed_jobs else plain_lines.append("None.")
@@ -519,6 +538,7 @@ def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], remov
     else:
         plain_lines.append("None.")
 
+    active_html = "".join(format_active_html(job) for job in active_jobs) if active_jobs else empty_block("No active openings found today.")
     new_html = "".join(format_job_html(job) for job in new_jobs) if new_jobs else empty_block("No new openings today.")
     changed_html = "".join(format_job_html(job, reason) for job, reason in changed_jobs) if changed_jobs else empty_block("No changed openings today.")
     removed_html = "".join(format_removed_html(record) for record in removed_jobs) if removed_jobs else empty_block("No removed or inactive openings today.")
@@ -545,6 +565,7 @@ def build_digest(new_jobs: list[Job], changed_jobs: list[tuple[Job, str]], remov
         <div style='margin-top:12px;padding:10px 12px;background:#f8fafc;border-radius:8px;color:#475569;font-size:13px;line-height:1.5;'>Checked {checked_count} listings; <strong>{active_count}</strong> currently active; <strong>{applied_suppressed}</strong> already applied and skipped.</div>
       </td></tr>
       <tr><td style='padding:0 24px 18px 24px;'>
+        {section_html('Active openings', active_html, len(active_jobs))}
         {section_html('New openings', new_html, len(new_jobs))}
         {section_html('Changed openings', changed_html, len(changed_jobs))}
         {section_html('Removed or inactive', removed_html, len(removed_jobs))}
@@ -741,7 +762,7 @@ def main() -> int:
 
     active_jobs = [job for job in jobs if job.status == "active"]
     applied_suppressed = sum(1 for job in active_jobs if is_applied(job, applied_urls, applied_fingerprints))
-    digest_text, digest_html, subject = build_digest(new_jobs, changed_jobs, removed_jobs, len(jobs), len(active_jobs), applied_suppressed)
+    digest_text, digest_html, subject = build_digest(new_jobs, changed_jobs, removed_jobs, len(jobs), len(active_jobs), applied_suppressed, active_jobs)
 
     if args.dry_run:
         print(digest_text)
@@ -754,7 +775,15 @@ def main() -> int:
         print("No new or changed openings; no email sent.")
         return 0
 
+    ist_today = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date().isoformat()
+    meta = state.setdefault("__meta__", {})
+    if meta.get("last_digest_date") == ist_today:
+        print(f"Digest already sent today ({ist_today}); skipping duplicate email.")
+        return 0
+
     send_email(subject, digest_text, digest_html)
+    meta["last_digest_date"] = ist_today
+    save_state(STATE_PATH, state)
     print(f"Email sent: {subject}")
     return 0
 
